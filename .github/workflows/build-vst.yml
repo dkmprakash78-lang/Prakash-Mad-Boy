@@ -1,0 +1,86 @@
+name: Build Prakash-Mad-Boy (Win64 VST3 & EXE)
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup CMake & Ninja
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: "3.28.x"
+          ninja-version: "1.11.x"
+
+      - name: Cache JUCE FetchContent
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-juce-804-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-juce-804-
+
+      - name: Configure with CMake and Ninja (MSVC x64)
+        shell: pwsh
+        run: |
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found" }
+
+          cmd /c "`"$vcvars`" && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl"
+
+      - name: Build VST3 and Standalone (Release)
+        shell: pwsh
+        run: |
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+
+          cmd /c "`"$vcvars`" && cmake --build build --config Release --target PrakashMadBoy_VST3 PrakashMadBoy_Standalone --parallel"
+
+      - name: Package VST3 and Standalone EXE
+        id: package_artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+
+          $vst3Dir = Get-ChildItem -Path "build" -Directory -Filter "*.vst3" -Recurse | Select-Object -First 1
+          if (-not $vst3Dir) { throw "VST3 bundle not found." }
+
+          $exeFile = Get-ChildItem -Path "build" -File -Filter "*.exe" -Recurse |
+            Where-Object { $_.FullName -like "*Standalone*" -and $_.FullName -notlike "*CMake*" } |
+            Select-Object -First 1
+          if (-not $exeFile) { throw "Standalone EXE not found." }
+
+          $vst3Zip = Join-Path (Resolve-Path "artifacts") "Prakash-Mad-Boy-VST3-Win64.zip"
+          Compress-Archive -Path $vst3Dir.FullName -DestinationPath $vst3Zip -Force
+
+          $exeZip = Join-Path (Resolve-Path "artifacts") "Prakash-Mad-Boy-Standalone-Win64.zip"
+          Compress-Archive -Path $exeFile.FullName -DestinationPath $exeZip -Force
+
+          "vst3_zip=$vst3Zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_zip=$exeZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload VST3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Prakash-Mad-Boy-VST3-Win64
+          path: ${{ steps.package_artifacts.outputs.vst3_zip }}
+          if-no-files-found: error
+
+      - name: Upload Standalone EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Prakash-Mad-Boy-Standalone-Win64
+          path: ${{ steps.package_artifacts.outputs.exe_zip }}
+          if-no-files-found: error
